@@ -1,0 +1,186 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ── Custom scrollbar (dark theme) ──────────────────────────── */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #070c1a;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #1a2840;
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #243555;
+}
+
+::-webkit-scrollbar-corner {
+  background: #070c1a;
+}
+
+/* Firefox */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #1a2840 #070c1a;
+}
+
+/* ── Base styles ────────────────────────────────────────────── */
+@layer base {
+  *, *::before, *::after {
+    @apply box-border;
+  }
+
+  html {
+    @apply antialiased;
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+  }
+
+  body {
+    @apply bg-background text-text-primary;
+    font-family: 'Inter', ui-sans-serif, system-ui, sans-serif;
+  }
+
+  h1, h2, h3, h4, h5, h6 {
+    @apply font-semibold tracking-tight;
+  }
+
+  /* Smooth focus outlines */
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-accent-blue rounded-sm;
+  }
+}
+
+/* ── Component utilities ─────────────────────────────────────── */
+@layer components {
+  /* Dark card */
+  .card {
+    @apply bg-card rounded-xl border border-border shadow-card;
+  }
+
+  /* Glow border on hover */
+  .card-glow-green:hover {
+    @apply border-accent-green/30 shadow-glow-green transition-all duration-300;
+  }
+
+  .card-glow-blue:hover {
+    @apply border-accent-blue/30 shadow-glow-blue transition-all duration-300;
+  }
+
+  /* Stat pill in header */
+  .stat-pill {
+    @apply flex items-center gap-1.5 bg-border/60 rounded-md px-2.5 py-1 text-xs text-text-secondary;
+  }
+
+  /* Status dot */
+  .status-dot {
+    @apply inline-block w-2 h-2 rounded-full;
+  }
+
+  .status-dot-green {
+    @apply status-dot bg-accent-green animate-pulse-slow;
+  }
+
+  .status-dot-orange {
+    @apply status-dot bg-accent-orange animate-pulse-slow;
+  }
+
+  .status-dot-red {
+    @apply status-dot bg-accent-red animate-pulse-slow;
+  }
+
+  .status-dot-blue {
+    @apply status-dot bg-accent-blue animate-pulse-slow;
+  }
+
+  .status-dot-gray {
+    @apply status-dot bg-gray-500;
+  }
+
+  /* Input field dark styling */
+  .input-dark {
+    @apply w-full bg-background border border-border rounded-lg px-3 py-2.5 text-sm text-text-primary
+           placeholder:text-text-muted
+           focus:outline-none focus:ring-2 focus:ring-accent-blue/50 focus:border-accent-blue
+           transition-all duration-150;
+  }
+
+  /* Nav item */
+  .nav-item {
+    @apply flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium
+           text-text-secondary hover:text-text-primary hover:bg-white/5
+           transition-all duration-150 cursor-pointer;
+  }
+
+  .nav-item-active {
+    @apply nav-item text-text-primary bg-accent-blue/15 border-l-2 border-accent-blue;
+  }
+
+  /* Table row */
+  .table-row-dark {
+    @apply border-b border-border/50 hover:bg-white/[0.02] transition-colors duration-100;
+  }
+
+  /* Badge base */
+  .badge {
+    @apply inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-medium;
+  }
+}
+
+/* ── Utility overrides ─────────────────────────────────────── */
+@layer utilities {
+  /* Number font */
+  .font-num {
+    font-family: 'JetBrains Mono', 'ui-monospace', monospace;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Text gradient */
+  .text-gradient-blue {
+    @apply bg-gradient-to-r from-accent-blue to-purple-400 bg-clip-text text-transparent;
+  }
+
+  .text-gradient-green {
+    @apply bg-gradient-to-r from-accent-green to-cyan-400 bg-clip-text text-transparent;
+  }
+
+  /* Glass effect */
+  .glass {
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    @apply bg-white/5 border border-white/10;
+  }
+
+  /* Recharts overrides for dark theme */
+  .recharts-tooltip-wrapper .recharts-default-tooltip {
+    @apply bg-card border-border text-text-primary text-xs rounded-lg shadow-card;
+  }
+
+  .recharts-cartesian-axis-tick text {
+    fill: #6b7280;
+    font-size: 11px;
+  }
+
+  .recharts-cartesian-grid line {
+    stroke: #1f2937;
+    stroke-dasharray: 3 3;
+  }
+
+  /* Animate in */
+  .animate-in {
+    @apply animate-fade-in;
+  }
+
+  /* Hide number input arrows */
+  input[type='number']::-webkit-inner-spin-button,
+  input[type='number']::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+}
