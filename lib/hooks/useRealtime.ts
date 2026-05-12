@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useCallback } from 'react'
 import { createClient } from '@/lib/supabase/client'
-import type { Trade, Signal, OpenPosition, BotInstance } from '@/lib/types/database'
+import type { Trade, Signal, OpenPosition, BotInstance, MT5Account } from '@/lib/types/database'
 
 type RealtimeEvent = 'INSERT' | 'UPDATE' | 'DELETE'
 
@@ -236,6 +236,55 @@ export function useRealtimeBotStatus(userId: string | null) {
   }, [userId, fetchBot, supabase])
 
   return { botInstance, loading, refetch: fetchBot }
+}
+
+// ── MT5 Account ───────────────────────────────────────────────
+
+export function useRealtimeMT5Account(userId: string | null, initial?: MT5Account | null) {
+  const [mt5Account, setMt5Account] = useState<MT5Account | null>(initial ?? null)
+  const supabase = createClient()
+
+  const fetchAccount = useCallback(async () => {
+    if (!userId) return
+    const { data } = await supabase
+      .from('mt5_accounts')
+      .select('*')
+      .eq('user_id', userId)
+      .single()
+    setMt5Account(data)
+  }, [userId, supabase])
+
+  useEffect(() => {
+    if (!userId) return
+    if (!initial) fetchAccount()
+
+    const channel = supabase
+      .channel(`mt5:${userId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'mt5_accounts',
+          filter: `user_id=eq.${userId}`,
+        },
+        (payload) => {
+          const p = payload as unknown as RealtimePayload<MT5Account>
+          if (p.eventType === 'DELETE') {
+            setMt5Account(null)
+          } else {
+            setMt5Account(p.new)
+          }
+        }
+      )
+      .subscribe()
+
+    return () => {
+      supabase.removeChannel(channel)
+    }
+  }, [userId, supabase])
+
+  return { mt5Account, refetch: fetchAccount }
 }
 
 // ── Alerts ────────────────────────────────────────────────────

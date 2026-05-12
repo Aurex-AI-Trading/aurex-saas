@@ -22,9 +22,11 @@ import {
 } from 'lucide-react'
 import { cn } from '@/lib/utils/cn'
 import { formatCurrency, formatSASTTime } from '@/lib/utils/format'
+import { useRealtimeMT5Account } from '@/lib/hooks/useRealtime'
 import type { MT5Account, BotInstance } from '@/lib/types/database'
 
 interface SidebarProps {
+  userId?: string | null
   mt5Account?: MT5Account | null
   botInstance?: BotInstance | null
 }
@@ -43,10 +45,12 @@ const navItems = [
   { href: '/settings',    label: 'Settings',         icon: Settings },
 ]
 
-export function Sidebar({ mt5Account }: SidebarProps) {
+export function Sidebar({ userId, mt5Account: initialMt5Account }: SidebarProps) {
   const pathname = usePathname()
   const [logoError, setLogoError] = useState(false)
   const [serverTime, setServerTime] = useState<string>('')
+
+  const { mt5Account } = useRealtimeMT5Account(userId ?? null, initialMt5Account)
 
   // Update server time every second
   useEffect(() => {

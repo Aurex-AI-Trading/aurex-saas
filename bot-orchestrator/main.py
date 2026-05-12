@@ -17,20 +17,28 @@ from typing import Dict, Optional, Any
 from datetime import datetime, timezone
 
 import psutil
+import httpx
 from fastapi import FastAPI, HTTPException, Depends, Header, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
-from supabase import create_client, Client
 from dotenv import load_dotenv
 
 load_dotenv()
 
 # ── Configuration ────────────────────────────────────────────
-SUPABASE_URL = os.environ["NEXT_PUBLIC_SUPABASE_URL"]
+SUPABASE_URL        = os.environ["NEXT_PUBLIC_SUPABASE_URL"].rstrip("/")
 SUPABASE_SERVICE_KEY = os.environ["SUPABASE_SERVICE_ROLE_KEY"]
-INTERNAL_SECRET = os.environ["BOT_ORCHESTRATOR_SECRET"]
-BOT_SCRIPT_PATH = os.environ.get("BOT_SCRIPT_PATH", "bot_runner.py")
-PYTHON_EXECUTABLE = os.environ.get("PYTHON_EXECUTABLE", sys.executable)
+INTERNAL_SECRET     = os.environ["BOT_ORCHESTRATOR_SECRET"]
+BOT_SCRIPT_PATH     = os.environ.get("BOT_SCRIPT_PATH", "bot_runner.py")
+PYTHON_EXECUTABLE   = os.environ.get("PYTHON_EXECUTABLE", sys.executable)
+
+REST_BASE = f"{SUPABASE_URL}/rest/v1"
+REST_HEADERS = {
+    "apikey":        SUPABASE_SERVICE_KEY,
+    "Authorization": f"Bearer {SUPABASE_SERVICE_KEY}",
+    "Content-Type":  "application/json",
+    "Prefer":        "return=minimal",
+}
 
 # ── Logging ──────────────────────────────────────────────────
 logging.basicConfig(
@@ -40,11 +48,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("orchestrator")
 
-# ── Supabase client ──────────────────────────────────────────
-supabase: Client = create_client(SUPABASE_URL, SUPABASE_SERVICE_KEY)
-
 # ── In-memory process registry ───────────────────────────────
-# { user_id: { "process": subprocess.Popen, "started_at": float, "config": dict } }
 bot_registry: Dict[str, Dict[str, Any]] = {}
 
 app = FastAPI(
@@ -74,10 +78,51 @@ class MT5TestRequest(BaseModel):
     user_id: str
 
 
+# ── Supabase helpers (httpx, no supabase-py) ─────────────────
+
+async def _sb_get(table: str, params: dict) -> list:
+    async with httpx.AsyncClient(timeout=10) as c:
+        r = await c.get(f"{REST_BASE}/{table}", params=params, headers=REST_HEADERS)
+        if r.status_code == 200:
+            return r.json()
+        return []
+
+
+async def _sb_upsert(table: str, payload: dict, on_conflict: str) -> None:
+    headers = {**REST_HEADERS, "Prefer": f"resolution=merge-duplicates,return=minimal"}
+    async with httpx.AsyncClient(timeout=10) as c:
+        r = await c.post(
+            f"{REST_BASE}/{table}",
+            json=payload,
+            headers=headers,
+            params={"on_conflict": on_conflict},
+        )
+        if r.status_code not in (200, 201, 204):
+            logger.warning("[DB] upsert %s status=%d body=%s", table, r.status_code, r.text[:200])
+
+
+async def _sb_patch(table: str, filters: dict, payload: dict) -> None:
+    async with httpx.AsyncClient(timeout=10) as c:
+        r = await c.patch(
+            f"{REST_BASE}/{table}",
+            json=payload,
+            params=filters,
+            headers=REST_HEADERS,
+        )
+        if r.status_code not in (200, 201, 204):
+            logger.warning("[DB] patch %s status=%d body=%s", table, r.status_code, r.text[:200])
+
+
+async def _sb_insert(table: str, payload: dict) -> None:
+    async with httpx.AsyncClient(timeout=10) as c:
+        r = await c.post(f"{REST_BASE}/{table}", json=payload, headers=REST_HEADERS)
+        if r.status_code not in (200, 201, 204):
+            logger.warning("[DB] insert %s status=%d body=%s", table, r.status_code, r.text[:200])
+
+
 # ── Helpers ───────────────────────────────────────────────────
 
 def is_process_alive(pid: int) -> bool:
-    """Check if a process is running by PID."""
     try:
         proc = psutil.Process(pid)
         return proc.is_running() and proc.status() != psutil.STATUS_ZOMBIE
@@ -86,31 +131,27 @@ def is_process_alive(pid: int) -> bool:
 
 
 async def write_heartbeat(user_id: str, status: str = "running", error: str = None):
-    """Update bot_instances heartbeat in Supabase."""
     try:
-        update_data = {
+        payload = {
+            "user_id": user_id,
             "last_heartbeat": datetime.now(timezone.utc).isoformat(),
             "status": status,
         }
         if error:
-            update_data["error_message"] = error
-        supabase.table("bot_instances").upsert(
-            {"user_id": user_id, **update_data},
-            on_conflict="user_id",
-        ).execute()
+            payload["error_message"] = error
+        await _sb_upsert("bot_instances", payload, "user_id")
     except Exception as e:
         logger.error(f"Failed to write heartbeat for {user_id}: {e}")
 
 
 async def write_log(user_id: str, level: str, message: str, context: dict = None):
-    """Write a log entry to bot_logs table."""
     try:
-        supabase.table("bot_logs").insert({
+        await _sb_insert("bot_logs", {
             "user_id": user_id,
             "level": level,
             "message": message,
             "context": context or {},
-        }).execute()
+        })
     except Exception as e:
         logger.error(f"Failed to write log for {user_id}: {e}")
 
@@ -118,7 +159,6 @@ async def write_log(user_id: str, level: str, message: str, context: dict = None
 # ── Background task: heartbeat monitor ───────────────────────
 
 async def heartbeat_loop():
-    """Periodically update heartbeats and clean up dead processes."""
     while True:
         await asyncio.sleep(30)
         dead_users = []
@@ -126,21 +166,23 @@ async def heartbeat_loop():
         for user_id, entry in list(bot_registry.items()):
             proc: subprocess.Popen = entry["process"]
 
-            # Check if process died
             if proc.poll() is not None:
                 logger.warning(f"Bot process for {user_id} has died (returncode={proc.returncode})")
                 dead_users.append(user_id)
                 await write_heartbeat(user_id, "error", f"Process exited with code {proc.returncode}")
                 await write_log(user_id, "error", f"Bot process died unexpectedly (code {proc.returncode})")
             else:
-                # Still running — update uptime
                 uptime = int(time.time() - entry["started_at"])
                 try:
-                    supabase.table("bot_instances").update({
-                        "last_heartbeat": datetime.now(timezone.utc).isoformat(),
-                        "uptime_seconds": uptime,
-                        "status": "running",
-                    }).eq("user_id", user_id).execute()
+                    await _sb_patch(
+                        "bot_instances",
+                        {"user_id": f"eq.{user_id}"},
+                        {
+                            "last_heartbeat": datetime.now(timezone.utc).isoformat(),
+                            "uptime_seconds": uptime,
+                            "status": "running",
+                        },
+                    )
                 except Exception as e:
                     logger.error(f"Heartbeat update failed for {user_id}: {e}")
 
@@ -167,7 +209,6 @@ async def health():
 
 @app.post("/bots/{user_id}/start", dependencies=[Depends(verify_internal_secret)])
 async def start_bot(user_id: str, body: StartBotRequest):
-    """Start a bot subprocess for the given user."""
     if user_id in bot_registry:
         proc = bot_registry[user_id]["process"]
         if proc.poll() is None:
@@ -175,19 +216,18 @@ async def start_bot(user_id: str, body: StartBotRequest):
             logger.info(f"Bot for {user_id} already running (PID {pid})")
             return {"status": "running", "pid": pid, "message": "Already running"}
 
-    # Verify user exists in Supabase
+    # Verify user exists
     try:
-        profile_res = supabase.table("profiles").select("id,status").eq("id", user_id).execute()
-        if not profile_res.data:
+        rows = await _sb_get("profiles", {"id": f"eq.{user_id}", "select": "id,status"})
+        if not rows:
             raise HTTPException(status_code=404, detail="User not found")
-        if profile_res.data[0].get("status") == "suspended":
+        if rows[0].get("status") == "suspended":
             raise HTTPException(status_code=403, detail="User account is suspended")
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Profile check failed: {e}")
 
-    # Prepare environment for bot process
     bot_env = {
         **os.environ,
         "AUREX_USER_ID": user_id,
@@ -211,15 +251,14 @@ async def start_bot(user_id: str, body: StartBotRequest):
 
         logger.info(f"Started bot for user {user_id} (PID {proc.pid})")
 
-        # Update Supabase
-        supabase.table("bot_instances").upsert({
+        await _sb_upsert("bot_instances", {
             "user_id": user_id,
             "status": "running",
             "pid": proc.pid,
             "started_at": datetime.now(timezone.utc).isoformat(),
             "config_snapshot": body.config or {},
             "error_message": None,
-        }, on_conflict="user_id").execute()
+        }, "user_id")
 
         await write_log(user_id, "success", f"Bot started (PID {proc.pid})", {"pid": proc.pid})
 
@@ -233,13 +272,11 @@ async def start_bot(user_id: str, body: StartBotRequest):
 
 @app.post("/bots/{user_id}/stop", dependencies=[Depends(verify_internal_secret)])
 async def stop_bot(user_id: str):
-    """Stop a running bot subprocess."""
     if user_id not in bot_registry:
-        # Check if there's a stale PID in Supabase
         try:
-            res = supabase.table("bot_instances").select("pid").eq("user_id", user_id).execute()
-            if res.data and res.data[0].get("pid"):
-                pid = res.data[0]["pid"]
+            rows = await _sb_get("bot_instances", {"user_id": f"eq.{user_id}", "select": "pid"})
+            if rows and rows[0].get("pid"):
+                pid = rows[0]["pid"]
                 try:
                     os.kill(pid, signal.SIGTERM)
                 except ProcessLookupError:
@@ -247,12 +284,11 @@ async def stop_bot(user_id: str):
         except Exception:
             pass
 
-        # Mark as stopped regardless
-        supabase.table("bot_instances").update({
+        await _sb_patch("bot_instances", {"user_id": f"eq.{user_id}"}, {
             "status": "stopped",
             "pid": None,
             "stopped_at": datetime.now(timezone.utc).isoformat(),
-        }).eq("user_id", user_id).execute()
+        })
 
         return {"status": "stopped", "message": "Bot was not tracked locally"}
 
@@ -269,11 +305,11 @@ async def stop_bot(user_id: str):
 
         logger.info(f"Stopped bot for user {user_id}")
 
-        supabase.table("bot_instances").update({
+        await _sb_patch("bot_instances", {"user_id": f"eq.{user_id}"}, {
             "status": "stopped",
             "pid": None,
             "stopped_at": datetime.now(timezone.utc).isoformat(),
-        }).eq("user_id", user_id).execute()
+        })
 
         await write_log(user_id, "info", "Bot stopped by orchestrator")
 
@@ -286,7 +322,6 @@ async def stop_bot(user_id: str):
 
 @app.get("/bots/{user_id}/status", dependencies=[Depends(verify_internal_secret)])
 async def bot_status(user_id: str):
-    """Get current status of a user's bot."""
     if user_id in bot_registry:
         entry = bot_registry[user_id]
         proc: subprocess.Popen = entry["process"]
@@ -301,15 +336,14 @@ async def bot_status(user_id: str):
         else:
             bot_registry.pop(user_id, None)
 
-    # Fallback to Supabase state
     try:
-        res = supabase.table("bot_instances").select("*").eq("user_id", user_id).execute()
-        if res.data:
+        rows = await _sb_get("bot_instances", {"user_id": f"eq.{user_id}", "select": "*"})
+        if rows:
             return {
-                "status": res.data[0].get("status", "stopped"),
-                "pid": res.data[0].get("pid"),
-                "uptime_seconds": res.data[0].get("uptime_seconds", 0),
-                "last_heartbeat": res.data[0].get("last_heartbeat"),
+                "status": rows[0].get("status", "stopped"),
+                "pid": rows[0].get("pid"),
+                "uptime_seconds": rows[0].get("uptime_seconds", 0),
+                "last_heartbeat": rows[0].get("last_heartbeat"),
             }
     except Exception:
         pass
@@ -319,7 +353,6 @@ async def bot_status(user_id: str):
 
 @app.get("/bots/health", dependencies=[Depends(verify_internal_secret)])
 async def all_bots_health():
-    """List all running bot processes."""
     result = []
     for user_id, entry in bot_registry.items():
         proc: subprocess.Popen = entry["process"]
@@ -335,16 +368,9 @@ async def all_bots_health():
 
 @app.post("/mt5/test", dependencies=[Depends(verify_internal_secret)])
 async def test_mt5_connection(body: MT5TestRequest):
-    """
-    Test an MT5 connection.
-    In production this calls the actual MT5 bridge service.
-    Returns connection status and account info.
-    """
-    # In production: call MT5 bridge API
     mt5_bridge_url = os.environ.get("MT5_BRIDGE_URL")
     if mt5_bridge_url:
         try:
-            import httpx
             async with httpx.AsyncClient(timeout=15) as client:
                 resp = await client.post(
                     f"{mt5_bridge_url}/connect",
@@ -366,7 +392,6 @@ async def test_mt5_connection(body: MT5TestRequest):
         except Exception as e:
             logger.error(f"MT5 bridge error: {e}")
 
-    # Dev fallback
     return {
         "connected": False,
         "balance": 0,

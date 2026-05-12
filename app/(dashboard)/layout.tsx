@@ -36,7 +36,7 @@ export default async function DashboardLayout({ children }: { children: React.Re
 
   return (
     <div className="min-h-screen bg-background flex">
-      <Sidebar mt5Account={mt5Account} botInstance={botInstance} />
+      <Sidebar userId={userId} mt5Account={mt5Account} botInstance={botInstance} />
 
       {/* Main area — offset by sidebar width */}
       <div className="flex-1 flex flex-col ml-64 transition-all duration-300">
